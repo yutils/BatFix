@@ -12,7 +12,35 @@ for d in (OUT, RUN):
     if os.path.isdir(d): shutil.rmtree(d)
     os.makedirs(d)
 
-names = sorted(n for n in os.listdir(SRC) if n.endswith('.bat'))
+def prepare_src():
+    """Self-prepare samples so this test works after a clean checkout too."""
+    os.makedirs(SRC, exist_ok=True)
+    have = sorted(n for n in os.listdir(SRC) if n.lower().endswith('.bat'))
+    if have:
+        return have
+    ws = os.path.dirname(PROJ)
+    for i in range(1, 5):
+        n = '测试0%d.bat' % i
+        p = os.path.join(ws, n)
+        if os.path.isfile(p):
+            shutil.copy2(p, os.path.join(SRC, n))
+    have = sorted(n for n in os.listdir(SRC) if n.lower().endswith('.bat'))
+    if have:
+        return have
+    body = ('rem 你的中文内容从这里开始\r\necho 中文测试\r\necho 中文测试：你好，世界！\r\n'
+            ':: 上面 屏蔽代码页切换的提示文字\r\necho 测试符号：【】，、；：“”‘’\r\npause\r\n')
+    variants = {
+        '测试01.bat': ('@echo off\nchcp 65001 >nul\n' + body).replace('\r\n', '\n'),
+        '测试02.bat': '@echo off\r\nchcp 65001 >nul\r\n' + body,
+        '测试03.bat': '@echo off\r\n@chcp\r\nchcp 65001 >nul\r\n' + body,
+        '测试04.bat': '@echo off\r\nchcp 65001 >nul\r\nchcp 936\r\n' + body,
+    }
+    for n, s in variants.items():
+        open(os.path.join(SRC, n), 'wb').write(s.encode('utf-8'))
+    return sorted(variants)
+
+
+names = prepare_src()
 original = {n: open(os.path.join(SRC, n), 'rb').read() for n in names}
 rc = subprocess.run([EXE, '--cli', '--utf8', '--out', OUT,
                      '--report', os.path.join(ROOT, 'user_report.tsv')]

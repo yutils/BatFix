@@ -4,7 +4,7 @@
 
 <img src="doc/BatFix_图标.png" width="72" alt="BatFix icon">
 
-**v0.0.2** · [yutils/BatFix](https://github.com/yutils/BatFix) · [MIT](LICENSE) · 单文件、零第三方 DLL
+**v0.0.3** · [yutils/BatFix](https://github.com/yutils/BatFix) · [MIT](LICENSE) · 单文件、零第三方 DLL
 
 ![界面预览](doc/BatFix_界面预览.png)
 
@@ -35,7 +35,7 @@
 
 ## 使用
 
-仓库不提交 `dist/`，所以从 **Releases** 下载 `BatFix_v0.0.2.exe`（x64）/ `BatFix_v0.0.2_x86.exe`（x86），或双击根目录 **`一键编译.bat`** 自行编译。
+仓库不提交 `dist/`，所以从 **Releases** 下载 `BatFix_v0.0.3.exe`（x64）/ `BatFix_v0.0.3_x86.exe`（x86），或双击根目录 **`一键编译.bat`** 自行编译。
 
 双击 exe，把 `.bat` / `.cmd` 文件或整个文件夹拖进窗口（也可直接拖到 exe 图标上）即自动转换。程序**只允许单例**：第二次启动会把文件转发给已有窗口并激活，不会开第二个窗口。
 
@@ -48,7 +48,7 @@
 ### 命令行（可选）
 
 ```bat
-BatFix_v0.0.2.exe --cli [--target ansi|utf8] [--out 目录] [--report 文件.tsv] [--no-backup] [--cp 936] <文件/文件夹...>
+BatFix_v0.0.3.exe --cli [--target ansi|utf8] [--out 目录] [--report 文件.tsv] [--no-backup] [--cp 936] <文件/文件夹...>
 ```
 
 `--target` 目标编码（默认 `ansi`/`gbk`，也可 `utf8`；等价别名 `--ansi` / `--gbk` / `--utf8`）· `--out` 另存且不改原文件 · `--report` 输出 UTF-8 报告 · `--mojibake` 修复已乱码文本 · `--cp` 指定 ANSI 源编码（936 / 950 / 932 / 1252 / 65001）· `--no-chcp` / `--no-tail` / `--no-newline` 分项关闭 · `--no-backup` 不备份。
@@ -61,13 +61,13 @@ BatFix_v0.0.2.exe --cli [--target ansi|utf8] [--out 目录] [--report 文件.tsv
 
 | 结果 | 表现 |
 |---|---|
-| 有新版本 | 按钮变「发现 v0.0.3」+ 右上角**小红点**；点击对比当前 / 最新版本，确认后跳转下载页 |
-| 已是最新版 | 点击后底部弹 **toast「已是最新版 v0.0.2」**，约 2.4 秒淡出，不抢焦点、不用确认 |
+| 有新版本 | 按钮变「发现 v0.0.4」+ 右上角**小红点**；点击对比当前 / 最新版本，确认后跳转下载页 |
+| 已是最新版 | 点击后底部弹 **toast「已是最新版 v0.0.3」**，约 2.4 秒淡出，不抢焦点、不用确认 |
 | 无网 / 超时 / 404 / 限流 / 解析失败 | **完全静默**：不弹窗、不报错、不显示红点 |
 
 检查优先走 REST API `api.github.com/repos/yutils/BatFix/releases/latest`；失败时（常见于未认证 60 次/小时限流返回 403）自动改走网页 `/releases/latest` 的 302 `Location`，从中读出 `/releases/tag/<tag>`。两条都失败才静默。只发 GET，不收集设备信息、不上传脚本内容；离线 / 内网可用 `--no-update-check` 完全禁用。
 
-**发布约定**：`VERSION`、Git tag、Release 标题保持一致（如 `0.0.3` / `0.0.3` / `v0.0.3`），产物 `BatFix_v0.0.3.exe`。工具同时读 `tag_name` 与 `name` 并取较大者，版本按数字段比较（`0.0.3 > 0.0.2`，`-beta` 后缀不算比正式版新）。发版流程：改 `VERSION` → 一键编译 → 建 tag / Release（**勾选 Set as latest release**）→ 上传两个 exe。线上版本不高于本地时，点击只会显示「已是最新」。
+**发布约定**：`VERSION`、Git tag、Release 标题保持一致（如 `0.0.4` / `0.0.4` / `v0.0.4`），产物 `BatFix_v0.0.4.exe`。工具同时读 `tag_name` 与 `name` 并取较大者，版本按数字段比较（`0.0.4 > 0.0.3`，`-beta` 后缀不算比正式版新）。发版流程：改 `VERSION` → 一键编译 → 建 tag / Release（**勾选 Set as latest release**）→ 上传两个 exe。线上版本不高于本地时，点击只会显示「已是最新」。
 
 ## 编译
 
