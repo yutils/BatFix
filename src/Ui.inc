@@ -31,6 +31,7 @@ struct Ui {
     int pressHit = 0;
     bool check[4] = { true, true, true, false };  // 修复中文 / 备份 / CRLF / 修复乱码
     int cpIdx = 0;
+    int targetIdx = 0;                            // 0 = ANSI/GBK (default), 1 = UTF-8
     int done = 0, changed = 0, errors = 0, backed = 0;
     std::vector<Row> rows;
     HICON hAppIcon = nullptr;
@@ -156,6 +157,10 @@ static RECT CheckItem(int i) {
     return R(x, y, D(172), D(28));
 }
 static RECT EncodingRect() { return R(D(28), D(312), D(172), D(28)); }
+static RECT TargetRect()   { return R(D(214), D(312), D(192), D(28)); }
+static const wchar_t* TargetName(int i) {
+    return i == 0 ? L"ANSI/GBK" : L"UTF-8";
+}
 static int VisibleRows() { return ListRect().bottom - ListRect().top <= 0 ? 0 : (ListRect().bottom - ListRect().top) / D(28); }
 
 static int HitTest(int x, int y) {
@@ -166,6 +171,7 @@ static int HitTest(int x, int y) {
     if (inside(DropRect())) return 1;
     for (int i = 0; i < 4; ++i) if (inside(CheckItem(i))) return 10 + i;
     if (inside(EncodingRect())) return 14;
+    if (inside(TargetRect())) return 15;
     if (inside(ClearRect())) return 20;
     if (inside(ListRect())) return 30;
     return 0;
@@ -185,6 +191,23 @@ static void ShowEncodingMenu(HWND hwnd) {
         g_ui.cpIdx = cmd - 100;
         InvalidateRect(hwnd, nullptr, FALSE);
     }
+}
+static void ShowTargetMenu(HWND hwnd) {
+    HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING | (g_ui.targetIdx == 0 ? MF_CHECKED : 0), 110,
+                L"ANSI / GBK（默认，双击即用）");
+    AppendMenuW(m, MF_STRING | (g_ui.targetIdx == 1 ? MF_CHECKED : 0), 111,
+                L"UTF-8 无 BOM（需要 chcp 65001）");
+    RECT tr = TargetRect();
+    POINT pt = { tr.left, tr.bottom };
+    ClientToScreen(hwnd, &pt);
+    int cmd = TrackPopupMenuEx(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
+                               pt.x, pt.y, hwnd, nullptr);
+    DestroyMenu(m);
+    if (cmd == 110) g_ui.targetIdx = 0;
+    else if (cmd == 111) g_ui.targetIdx = 1;
+    else return;
+    InvalidateRect(hwnd, nullptr, FALSE);
 }
 
 // ------------------------------------------------------------------ toast
@@ -388,12 +411,22 @@ static void Paint(HDC dc) {
             DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
     }
 
-    // ANSI source encoding is not a boolean -> explicit dropdown
+    // source encoding: how the original file should be read
     RECT er = EncodingRect();
     RoundRect2(dc, er, D(6), g_ui.hover == 14 ? t.hover : t.card, t.border);
     Txt(dc, L"源编码  " + W(cpNames[g_ui.cpIdx]) + L"  \u25be",
         R(er.left + D(10), er.top, er.right - er.left - D(20), er.bottom - er.top),
         g_ui.fPill, t.text, DT_SINGLELINE | DT_LEFT | DT_VCENTER);
+
+    // output encoding: the decision that matters most, so it gets tinted
+    RECT tr = TargetRect();
+    bool tHot = g_ui.hover == 15;
+    RoundRect2(dc, tr, D(6), tHot ? t.hover : t.accentSoft,
+               tHot ? t.accent : t.border);
+    Txt(dc, L"目标编码  " + W(TargetName(g_ui.targetIdx)) + L"  \u25be",
+        R(tr.left + D(10), tr.top, tr.right - tr.left - D(20), tr.bottom - tr.top),
+        g_ui.fPill, g_ui.targetIdx == 0 ? t.accent : t.text,
+        DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
 
     Line(dc, D(28), D(346), g_ui.cx - D(28), D(346), t.border);
 
@@ -468,6 +501,7 @@ static W ShortEnc(const W& e) {
 }
 static Options UiOptions() {
     Options o;
+    o.target = (g_ui.targetIdx == 0) ? TargetEnc::Ansi : TargetEnc::Utf8NoBom;
     o.manageChcp = g_ui.check[0];
     o.fixLineTail = g_ui.check[0];
     o.backup = g_ui.check[1];
@@ -491,7 +525,8 @@ static void ConvertPaths(const std::vector<W>& paths) {
         if (r.changed) ++g_ui.changed;
         if (r.backedUp) ++g_ui.backed;
         if (!ok) ++g_ui.errors;
-        W brief = ShortEnc(r.enc) + L" · ";
+        W brief = ShortEnc(r.enc) + L" → " +
+                  (o.target == TargetEnc::Ansi ? W(L"GBK") : W(L"UTF-8")) + L" · ";
         if (r.padded) brief += L"补 " + Itow(r.padded) + L" 处";
         else if (r.rewritten) brief += L"改写 " + Itow(r.rewritten) + L" 处";
         else if (!r.changed) brief += L"无需修改";
@@ -697,6 +732,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             InvalidateRect(hwnd, nullptr, FALSE);
         } else if (h == 14) {
             ShowEncodingMenu(hwnd);
+        } else if (h == 15) {
+            ShowTargetMenu(hwnd);
         } else if (h == 30) {
             RECT lr = ListRect();
             int idx = (y - lr.top) / D(28) + g_ui.scroll;
@@ -833,10 +870,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         g_ui.S = 1.0;              // fixed-size preview, independent of monitor DPI
         RebuildFonts();
         g_ui.done = 4; g_ui.changed = 3; g_ui.errors = 0; g_ui.backed = 4;
-        g_ui.rows.push_back({ L"测试01.bat", L"UTF-8 · 换行 CRLF · 1 提示", L"", 1 });
-        g_ui.rows.push_back({ L"测试02.bat", L"UTF-8 · 补 5 处", L"", 0 });
-        g_ui.rows.push_back({ L"测试03.bat", L"GBK · 补 5 处 · 1 提示", L"", 1 });
-        g_ui.rows.push_back({ L"测试04.bat", L"UTF-8 BOM · 1 提示", L"", 1 });
+        g_ui.rows.push_back({ L"测试01.bat", L"UTF-8 → GBK · 换行 CRLF · 1 提示", L"", 1 });
+        g_ui.rows.push_back({ L"测试02.bat", L"UTF-8 BOM → GBK · 已转换", L"", 0 });
+        g_ui.rows.push_back({ L"测试03.bat", L"GBK → GBK · 无需修改", L"", 0 });
+        g_ui.rows.push_back({ L"测试04.bat", L"UTF-16 → GBK · 已转换", L"", 0 });
         if (updateDemo) {       // hardcoded preview state for doc screenshots
             InterlockedExchange(&g_updState, UPD_AVAILABLE);
             CopyPod(g_newVer, 64, L"0.0.2");

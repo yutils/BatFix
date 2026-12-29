@@ -14,7 +14,8 @@ for d in (OUT, RUN):
 
 names = sorted(n for n in os.listdir(SRC) if n.endswith('.bat'))
 original = {n: open(os.path.join(SRC, n), 'rb').read() for n in names}
-rc = subprocess.run([EXE, '--cli', '--out', OUT, '--report', os.path.join(ROOT, 'user_report.tsv')]
+rc = subprocess.run([EXE, '--cli', '--utf8', '--out', OUT,
+                     '--report', os.path.join(ROOT, 'user_report.tsv')]
                     + [os.path.join(SRC, n) for n in names],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
 report = open(os.path.join(ROOT, 'user_report.tsv'), 'r', encoding='utf-8').read()

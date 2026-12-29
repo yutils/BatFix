@@ -97,6 +97,42 @@ static bool WideToAnsi(UINT cp, const W& s, Bytes& out) {
     WideCharToMultiByte(cp, 0, s.data(), (int)s.size(), &out[0], need, nullptr, nullptr);
     return true;
 }
+// Like WideToAnsi, but counts characters the code page cannot represent.
+// WC_NO_BEST_FIT_CHARS is used so nothing is silently "approximated" into a
+// look-alike character; anything unsupported becomes '?' and is counted.
+static bool WideToAnsiLossy(UINT cp, const W& s, Bytes& out, int& replaced) {
+    out.clear();
+    replaced = 0;
+    if (s.empty()) return true;
+    int need = WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, s.data(), (int)s.size(),
+                                   nullptr, 0, nullptr, nullptr);
+    if (need <= 0) return false;
+    out.resize((size_t)need);
+    BOOL used = FALSE;
+    int got = WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, s.data(), (int)s.size(),
+                                  &out[0], need, nullptr, &used);
+    if (got <= 0) { out.clear(); return false; }
+    out.resize((size_t)got);
+    if (!used) return true;
+
+    // Slow path: replace each unrepresentable CODE POINT with exactly one
+    // '?', so the warning count matches the number of '?' in the output
+    // (a surrogate pair would otherwise emit two '?' for one emoji).
+    W filtered;
+    filtered.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        int len = 1;
+        if (s[i] >= 0xD800 && s[i] <= 0xDBFF && i + 1 < s.size() &&
+            s[i + 1] >= 0xDC00 && s[i + 1] <= 0xDFFF) len = 2;   // one code point
+        char buf[16]; BOOL u2 = FALSE;
+        int n = WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, &s[i], len,
+                                    buf, sizeof(buf), nullptr, &u2);
+        if (n <= 0 || u2) { filtered += L'?'; ++replaced; }
+        else filtered.append(&s[i], (size_t)len);
+        i += (size_t)len;
+    }
+    return WideToAnsi(cp, filtered, out);
+}
 static W Utf16BytesToWide(const unsigned char* p, size_t n, bool be) {
     W out; out.reserve(n / 2);
     for (size_t i = 0; i + 1 < n; i += 2) {
@@ -122,7 +158,12 @@ static W Utf32BytesToWide(const unsigned char* p, size_t n, bool be) {
 }
 
 // ------------------------------------------------------------------ options / report
+// Output encoding. ANSI/GBK is the default: a GBK file on a Chinese Windows
+// needs no code-page switch at all, and emoji-free scripts cannot be broken
+// by a UTF-8 BOM or by the cmd.exe UTF-8 line-tail bug.
+enum class TargetEnc { Ansi, Utf8NoBom };
 struct Options {
+    TargetEnc target = TargetEnc::Ansi;   // default: ANSI / GBK
     bool manageChcp = true;
     bool fixLineTail = true;
     bool normalizeNewline = true;
@@ -135,12 +176,14 @@ struct Options {
 struct Report {
     W path;
     W enc = L"?";
+    W target = L"?";
     W bom = L"无";
     W newline = L"?";
     W chcp = L"-";
     int padded = 0;
     int rewritten = 0;
     int chcpTouched = 0;
+    int lossy = 0;                // chars that the target code page cannot hold
     bool changed = false;
     bool backedUp = false;
     W backupPath;
@@ -319,6 +362,10 @@ static bool IsEchoOffLine(const W& line) {
 }
 static void ManageChcp(std::vector<W>& lines, const Options& o, Report& r) {
     if (!o.manageChcp) { r.chcp = L"关闭"; return; }
+    // The canonical code page follows the OUTPUT encoding: UTF-8 -> 65001,
+    // ANSI/GBK -> the effective ANSI code page (936 on Chinese Windows).
+    const UINT tcp = (o.target == TargetEnc::Ansi) ? EffectiveAnsiCp(o) : 65001u;
+    const W tcpText = Itow((long long)tcp);
     bool need = false, inlineChcp = false;
     std::vector<size_t> kill;
     int otherCp = 0, queryChcp = 0;
@@ -333,34 +380,41 @@ static void ManageChcp(std::vector<W>& lines, const Options& o, Report& r) {
                 if (a != W::npos) {
                     size_t b = a;
                     while (b < lines[i].size() && iswdigit(lines[i][b])) ++b;
-                    lines[i] = lines[i].substr(0, a) + L"65001" + lines[i].substr(b);
+                    lines[i] = lines[i].substr(0, a) + tcpText + lines[i].substr(b);
                 }
                 inlineChcp = true;
-                if (cp != 65001) otherCp = cp;
+                if (cp != (int)tcp) otherCp = cp;
             } else {
                 kill.push_back(i);
-                if (hasNum) { if (cp != 65001) otherCp = cp; }
+                if (hasNum) { if (cp != (int)tcp) otherCp = cp; }
                 else ++queryChcp;   // bare `chcp` only prints "Active code page"
             }
         }
         if (HasNonAscii(lines[i])) need = true;
     }
     if (!need && kill.empty() && !inlineChcp) { r.chcp = L"ASCII / 无需 chcp"; return; }
-    if (inlineChcp && kill.empty()) { r.chcp = L"复合 chcp 已就地规范为 65001"; return; }
+    if (inlineChcp && kill.empty()) {
+        r.chcp = L"复合 chcp 已就地规范为 " + tcpText;
+        return;
+    }
 
     // Drop ALL standalone chcp lines (numeric + bare query), then place one
     // canonical line where the user's own working scripts put it:
-    //   line 1 @echo off  ->  line 2 chcp 65001 >nul   (no @ needed)
-    //   otherwise         ->  line 1 @chcp 65001 >nul  (@ suppresses echo)
+    //   line 1 @echo off  ->  line 2 chcp <cp> >nul    (no @ needed)
+    //   otherwise         ->  line 1 @chcp <cp> >nul   (@ suppresses echo)
     // Idempotent: the canonical line is found and re-inserted at the same index.
     for (size_t j = kill.size(); j-- > 0;) lines.erase(lines.begin() + kill[j]);
     bool echoOffFirst = !lines.empty() && IsEchoOffLine(lines[0]);
     size_t at = echoOffFirst ? 1 : 0;
-    lines.insert(lines.begin() + at, echoOffFirst ? W(L"chcp 65001 >nul") : W(L"@chcp 65001 >nul"));
+    W canonical = L"chcp " + tcpText + L" >nul";
+    if (!echoOffFirst) canonical = L"@" + canonical;
+    lines.insert(lines.begin() + at, canonical);
     r.chcpTouched = (int)kill.size();
-    r.chcp = L"chcp 65001 · 第 " + Itow((long long)at + 1) + L" 行 · 清理 " + Itow((long long)kill.size()) + L" 条";
+    r.chcp = L"chcp " + tcpText + L" · 第 " + Itow((long long)at + 1) +
+             L" 行 · 清理 " + Itow((long long)kill.size()) + L" 条";
     if (otherCp)
-        r.Warn(L"chcp " + Itow(otherCp) + L" 已统一为 65001；若曾用它读写其它编码的外部文件请复核");
+        r.Warn(L"chcp " + Itow(otherCp) + L" 已统一为 " + tcpText +
+               L"；若曾用它读写其它编码的外部文件请复核");
     if (queryChcp)
         r.Warn(L"已移除 " + Itow(queryChcp) + L" 条无参数 chcp（它会额外打印 Active code page）");
     if (kill.size() > 2) r.Warn(L"合并了 " + Itow((long long)kill.size()) + L" 条重复 chcp");
@@ -426,12 +480,67 @@ static bool TryQuoteLastToken(const W& line, W& out) {
     return true;
 }
 
+// Embedded `set` assignment after `if ...` / `for ... do` / `&`, e.g.
+//   if "%a%"=="" set v=中文
+//   for %%i in (1) do set v=中文
+// Appending a space here would become PART OF THE VALUE. Instead quote just
+// the assignment, leaving the condition / loop prefix untouched.
+struct SetSplit { bool ok = false; W pre, opt, assign; };
+static SetSplit SplitTrailingSet(const W& line) {
+    SetSplit best;
+    for (size_t i = 0; i + 4 < line.size(); ++i) {
+        if (towlower(line[i]) != L's' || towlower(line[i + 1]) != L'e' ||
+            towlower(line[i + 2]) != L't') continue;
+        bool wordStart = (i == 0) || IsWs(line[i - 1]) ||
+                         line[i - 1] == L'(' || line[i - 1] == L'&';
+        if (!wordStart || !IsWs(line[i + 3])) continue;
+        size_t j = i + 3;
+        while (j < line.size() && IsWs(line[j])) ++j;
+        W opt;
+        if (j + 1 < line.size() && line[j] == L'/' &&
+            (towlower(line[j + 1]) == L'a' || towlower(line[j + 1]) == L'p')) {
+            size_t q = j;
+            while (q < line.size() && !IsWs(line[q])) ++q;
+            opt = line.substr(j, q - j) + L" ";
+            j = q;
+            while (j < line.size() && IsWs(line[j])) ++j;
+        }
+        W assign = line.substr(j);
+        if (assign.empty() || assign[0] == L'"') continue;
+        if (assign.find_first_of(L"&|<>^\"") != W::npos) continue;
+        size_t eq = assign.find(L'=');
+        if (eq == W::npos || eq == 0) continue;
+        W name = TrimR(assign.substr(0, eq));
+        if (name.empty() || name.find_first_of(L" \t") != W::npos) continue;
+        best.ok = true;
+        best.pre = line.substr(0, i);
+        best.opt = opt;
+        best.assign = assign;
+    }
+    return best;
+}
+// Embedded file/path command (`if cond copy a b`, `if cond move ...`):
+// padding would append a space to the target path.
+static bool HasEmbeddedPathCommand(const W& low) {
+    static const wchar_t* cmds[] = {
+        L" copy ", L" move ", L" del ", L" xcopy ", L" ren ", L" rename ",
+        L" md ", L" mkdir "
+    };
+    for (auto c : cmds) if (low.find(c) != W::npos) return true;
+    return false;
+}
+
 // The ONLY lines that need a fix are those whose last byte before CRLF is a
 // UTF-8 continuation byte (i.e. last character is non-ASCII). Lines ending
 // with ASCII -- including '^' continuations, '(' / ')' block delimiters,
 // quoted strings, redirect targets like .txt -- are left completely alone.
 static TailResult FixTail(const W& line, const Options& o, Report& r) {
     TailResult res; res.line = line;
+    // The line-tail bug is UTF-8-only: cmd.exe mis-splits a multi-byte UTF-8
+    // character that sits right before CRLF. A GBK double byte never
+    // continues into 0x0D, so ANSI output needs no padding at all -- and
+    // padding would silently corrupt `set x=值` / redirect targets.
+    if (o.target != TargetEnc::Utf8NoBom) return res;
     if (!o.fixLineTail || line.empty()) return res;
     if (line.back() <= 0x7F) return res;   // already byte-safe
 
@@ -456,8 +565,24 @@ static TailResult FixTail(const W& line, const Options& o, Report& r) {
     W q;
     if (TryQuoteRedirectTarget(line, q)) { res.line = q; res.rewritten = true; return res; }
 
+    // 3b. `set` hidden inside `if` / `for` / `cmd & set ...`: a space would be
+    //     part of the value -> quote the assignment, keep the prefix intact.
+    {
+        SetSplit s = SplitTrailingSet(line);
+        if (s.ok) {
+            res.line = s.pre + L"set " + s.opt + L"\"" + s.assign + L"\"";
+            res.rewritten = true;
+            return res;
+        }
+    }
+
     // 4. path-like commands whose final argument is a non-ASCII name
     if (IsPathCommand(Lower(body)) && TryQuoteLastToken(line, q)) {
+        res.line = q; res.rewritten = true; return res;
+    }
+
+    // 4b. `copy` / `move` / ... inside `if ...` / `for ... do`: quote target too
+    if (HasEmbeddedPathCommand(Lower(body)) && TryQuoteLastToken(line, q)) {
         res.line = q; res.rewritten = true; return res;
     }
 
@@ -562,7 +687,10 @@ static bool ConvertOne(const W& inPath, const W& outPath, const Options& o, Repo
     else if (LooksLikeMojibake(d.text))
         r.Warn(L"文本疑似已是乱码(mojibake)；可勾选“尝试修复已乱码文本”后重新转换");
 
-    if (HasNonBmp(d.text))
+    const UINT acp = EffectiveAnsiCp(o);
+    const bool toAnsi = (o.target == TargetEnc::Ansi);
+    r.target = toAnsi ? (L"ANSI " + Itow((long long)acp)) : W(L"UTF-8 无 BOM");
+    if (!toAnsi && HasNonBmp(d.text))
         r.Warn(L"含非 BMP 字符(如 emoji)：UTF-8 编码已正确，但传统 conhost 字体可能显示为方框，建议在 Windows Terminal 中运行");
 
     std::vector<W> lines = SplitLines(d.text);
@@ -595,7 +723,17 @@ static bool ConvertOne(const W& inPath, const W& outPath, const Options& o, Repo
     }
 
     Bytes out;
-    if (!WideToUtf8(joined, out)) { r.result = L"ERR"; r.message = L"UTF-8 编码失败"; return false; }
+    if (toAnsi) {
+        if (!WideToAnsiLossy(acp, joined, out, r.lossy)) {
+            r.result = L"ERR"; r.message = L"ANSI 编码失败"; return false;
+        }
+        if (r.lossy > 0)
+            r.Warn(L"有 " + Itow(r.lossy) + L" 个字符无法用 ANSI/" +
+                   Itow((long long)acp) +
+                   L" 表示，已替换为 ?；如需保留 emoji / 生僻字请把目标编码改为 UTF-8");
+    } else if (!WideToUtf8(joined, out)) {
+        r.result = L"ERR"; r.message = L"UTF-8 编码失败"; return false;
+    }
 
     // ALWAYS snapshot the original for an in-place run, BEFORE deciding
     // whether any bytes actually need writing. A file that is already
@@ -618,32 +756,36 @@ static bool ConvertOne(const W& inPath, const W& outPath, const Options& o, Repo
             // --out mode: still emit the file so the output dir is complete.
             W err2;
             if (!WriteAll(outPath, out, err2)) { r.result = L"ERR"; r.message = err2; return false; }
-            r.message = L"已符合规范，内容原样写出";
+            r.message = L"已符合 " + r.target + L" 规范，内容原样写出";
         } else {
-            r.message = L"已符合规范，无需修改";
+            r.message = L"已符合 " + r.target + L" 规范，无需修改";
         }
         return true;
     }
     if (!WriteAll(outPath, out, err)) { r.result = L"ERR"; r.message = err; return false; }
     r.changed = true;
-    r.message = L"已转换";
+    r.message = L"已转换为 " + r.target;
     return true;
 }
 
 // ------------------------------------------------------------------ report formatting
 static W ReportLine(const Report& r) {
     W s = L"[" + r.result + L"] " + r.path + L"\r\n";
-    s += L"    编码: " + r.enc + L"   BOM: " + r.bom + L"   换行: " + r.newline + L"\r\n";
+    s += L"    源编码: " + r.enc + L"  →  目标: " + r.target +
+         L"   BOM: " + r.bom + L"   换行: " + r.newline + L"\r\n";
     s += L"    chcp: " + r.chcp + L"   补空格: " + Itow(r.padded) +
-         L" 行   智能重写: " + Itow(r.rewritten) + L" 行\r\n";
+         L" 行   智能重写: " + Itow(r.rewritten) + L" 行";
+    if (r.lossy) s += L"   无法表示: " + Itow(r.lossy) + L" 字符";
+    s += L"\r\n";
     if (!r.message.empty()) s += L"    " + r.message + L"\r\n";
     for (const W& w : r.warns) s += L"    ! " + w + L"\r\n";
     return s;
 }
 static W ReportTsv(const Report& r) {
-    W s = r.path + L"\tENC=" + r.enc + L"\tBOM=" + r.bom + L"\tNL=" + r.newline +
+    W s = r.path + L"\tENC=" + r.enc + L"\tTARGET=" + r.target +
+          L"\tBOM=" + r.bom + L"\tNL=" + r.newline +
           L"\tCHCP=" + r.chcp + L"\tPAD=" + Itow(r.padded) +
-          L"\tREWRITE=" + Itow(r.rewritten) +
+          L"\tREWRITE=" + Itow(r.rewritten) + L"\tLOSSY=" + Itow(r.lossy) +
           L"\tBACKUP=" + (r.backedUp ? Basename(r.backupPath) : L"-") +
           L"\tRESULT=" + r.result + L"\tMSG=" + r.message;
     for (const W& w : r.warns) s += L"\tWARN=" + w;
@@ -693,6 +835,13 @@ static int RunCli(int argc, wchar_t** argv, const Options& defaults) {
         else if (a == L"--report" && i + 1 < argc) reportPath = argv[++i];
         else if (a == L"--no-backup") o.backup = false;
         else if (a == L"--mojibake") o.repairMojibake = true;
+        else if (a == L"--utf8") o.target = TargetEnc::Utf8NoBom;
+        else if (a == L"--ansi" || a == L"--gbk") o.target = TargetEnc::Ansi;
+        else if ((a == L"--target" || a == L"--to") && i + 1 < argc) {
+            W v = Lower(argv[++i]);
+            if (v == L"utf8" || v == L"utf-8") o.target = TargetEnc::Utf8NoBom;
+            else if (v == L"ansi" || v == L"gbk" || v == L"936") o.target = TargetEnc::Ansi;
+        }
         else if (a == L"--no-chcp") o.manageChcp = false;
         else if (a == L"--no-tail") o.fixLineTail = false;
         else if (a == L"--no-newline") o.normalizeNewline = false;

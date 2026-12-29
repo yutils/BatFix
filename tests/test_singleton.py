@@ -47,10 +47,13 @@ try:
     if data == ORIGINAL:
         failures.append('forwarded file was not converted')
     if b'\xef\xbb\xbf' in data[:3]: failures.append('forwarded file has BOM')
-    if b'chcp 65001' not in data: failures.append('forwarded file lacks chcp 65001')
-    for ln in data.decode('utf-8').split('\r\n'):
-        if ln and ord(ln[-1]) > 0x7F:
-            failures.append('forwarded file line ends with non-ASCII'); break
+    # Default target is ANSI/GBK now, so the forwarded file must be GBK with
+    # a 936 code-page switch (no tail padding is needed for GBK at all).
+    if b'chcp 936' not in data: failures.append('forwarded file lacks chcp 936')
+    try:
+        data.decode('gbk')
+    except UnicodeDecodeError:
+        failures.append('forwarded file is not valid GBK')
 finally:
     if p1 is not None and p1.poll() is None:
         p1.terminate()

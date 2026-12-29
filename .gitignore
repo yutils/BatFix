@@ -28,6 +28,8 @@ tests/backup_diag/
 tests/backup_matrix/
 tests/backup_toggle/
 tests/update_work/
+tests/target_ansi/
+tests/vars_copy/
 tests/runtime/
 tests/runtime2/
 tests/runtime3/

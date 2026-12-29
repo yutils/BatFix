@@ -23,7 +23,9 @@ names = sorted(n for n in os.listdir(CASES) if n.lower().endswith(('.bat', '.cmd
 originals = {n: open(os.path.join(CASES, n), 'rb').read() for n in names}
 
 def run(args):
-    return subprocess.run([EXE] + args, stdout=subprocess.DEVNULL,
+    # This suite asserts the UTF-8 pipeline byte-for-byte (chcp 65001, tail
+    # padding). ANSI/GBK output has its own suite: test_target_ansi.py.
+    return subprocess.run([EXE, '--utf8'] + args, stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL, timeout=180)
 
 # ---- 1. batch conversion into a separate output dir (originals untouched) ----

@@ -17,7 +17,11 @@ if os.path.isdir(W): shutil.rmtree(W)
 os.makedirs(W)
 
 RAW = '@echo off\nrem 中文注释\necho 中文测试\necho 你好，世界！\npause\n'
-GOOD = '@echo off\r\nchcp 65001 >nul\r\nrem 中文注释 \r\necho 中文测试 \r\necho 你好，世界！ \r\npause\r\n'
+# "Already compliant" now means compliant with the DEFAULT target (ANSI/GBK):
+# GBK bytes + chcp 936 + CRLF. ANSI needs no line-tail padding, so a compliant
+# file has no trailing spaces.
+GOOD = '@echo off\r\nchcp 936 >nul\r\nrem 中文注释\r\necho 中文测试\r\necho 你好，世界！\r\npause\r\n'
+GOOD_B = GOOD.encode('gbk')
 GBK = RAW.replace('\n', '\r\n').encode('gbk')
 
 
@@ -51,7 +55,7 @@ def send(paths, p1):
 # ---- prepare inputs ----
 IN = {
     'A_raw_lf.bat':         put('A_raw_lf.bat', RAW.encode('utf-8')),
-    'B_already_ok.bat':     put('B_already_ok.bat', GOOD.encode('utf-8')),
+    'B_already_ok.bat':     put('B_already_ok.bat', GOOD_B),
     'C_gbk.bat':            put('C_gbk.bat', GBK),
     'D_readonly.bat':       put('D_readonly.bat', RAW.encode('utf-8'), True),
     'E_script.cmd':         put('E_script.cmd', RAW.encode('utf-8')),
@@ -128,7 +132,7 @@ try:
     os.makedirs(ondir, exist_ok=True)
     on = os.path.join(ondir, 'L_ok.bat')
     with open(on, 'wb') as f:
-        f.write(GOOD.encode('utf-8'))
+        f.write(GOOD_B)
     r = subprocess.run([EXE, '--cli', on], stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, timeout=30)
     check(r.returncode == 0, 'CLI in-place exit %d' % r.returncode)

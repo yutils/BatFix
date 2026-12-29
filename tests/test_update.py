@@ -241,19 +241,29 @@ finally:
 # behaviour before the repo has its first real Release.
 print('[5] 端到端：Release JSON -> 版本判定 -> 红点 (--update-file)')
 close_all()
-TAG = 'https://github.com/yutils/BatFix/releases/tag/0.0.2'
+# Versions are derived from VERSION, so this suite keeps working after a bump.
+def _bump(v):
+    parts = [int(x) for x in v.split('.')]
+    parts[-1] += 1
+    return '.'.join(str(x) for x in parts)
+
+
+NEW_VER = _bump(_VER)          # e.g. 0.0.3 when VERSION is 0.0.2
+TAG = 'https://github.com/yutils/BatFix/releases/tag/%s' % NEW_VER
 CASES = [
-    ('新版_tag',   ('{"tag_name":"0.0.2","name":"v0.0.2","html_url":"%s",'
-                    '"body":"说明 \\"tag_name\\":\\"9.9.9\\""}' % TAG).encode('utf-8'), True),
-    ('仅有名称',   '{"name":"v0.1.0"}'.encode('utf-8'), True),
-    ('同版本',     '{"tag_name":"0.0.1","name":"v0.0.1"}'.encode('utf-8'), False),
+    ('新版_tag',   ('{"tag_name":"%s","name":"v%s","html_url":"%s",'
+                    '"body":"说明 \\"tag_name\\":\\"9.9.9\\""}'
+                    % (NEW_VER, NEW_VER, TAG)).encode('utf-8'), True),
+    ('仅有名称',   ('{"name":"v%s"}' % NEW_VER).encode('utf-8'), True),
+    ('同版本',     ('{"tag_name":"%s","name":"v%s"}' % (_VER, _VER)).encode('utf-8'), False),
     ('更旧版本',   '{"tag_name":"0.0.0"}'.encode('utf-8'), False),
-    ('预发布',     '{"tag_name":"v0.0.1-beta1"}'.encode('utf-8'), False),
+    ('预发布',     ('{"tag_name":"v%s-beta1"}' % _VER).encode('utf-8'), False),
     ('404响应',    '{"message":"Not Found"}'.encode('utf-8'), False),
     ('非法版本',   '{"tag_name":"not-a-version"}'.encode('utf-8'), False),
     ('空响应',     b'', False),
     ('非法UTF8',   b'{"tag_name":"\xff\xfe"}', False),
-    ('危险URL',    ('{"tag_name":"0.0.2","html_url":"javascript:alert(1)"}').encode('utf-8'), True),
+    ('危险URL',    ('{"tag_name":"%s","html_url":"javascript:alert(1)"}'
+                    % NEW_VER).encode('utf-8'), True),
 ]
 paths = {}
 for name, payload, want in CASES:
@@ -330,7 +340,7 @@ try:
             if dlg:
                 break
             time.sleep(0.05)
-        ck(bool(dlg), '点击「发现 v0.0.2」弹出版本对比对话框')
+        ck(bool(dlg), '点击「发现 v%s」弹出版本对比对话框' % NEW_VER)
         if dlg:
             # MB_YESNO has no close button (WM_CLOSE is ignored). Click the
             # second Button child = "否", so no browser is opened.
